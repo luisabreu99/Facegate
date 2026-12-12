@@ -48,8 +48,7 @@ signals:
     void frameForDetection(const QImage &frame);
     void faceForEmbedding(const cv::Mat &face);
 
-protected:
-    void resizeEvent(QResizeEvent *event) override;
+
 
 private:
     Ui::MainWindow *ui;

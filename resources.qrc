@@ -5,5 +5,7 @@
         <file>images/btn_Criar.svg</file>
         <file>images/btn_Criar.png</file>
         <file>images/btn_Capturar.png</file>
+        <file>images/voltar.png</file>
+        <file>images/continuar.png</file>
     </qresource>
 </RCC>

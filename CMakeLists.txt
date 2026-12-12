@@ -23,7 +23,7 @@ qt_standard_project_setup()
 find_package(SQLite3 REQUIRED)
 
 
-qt_add_resources(Facegate_resources resources.qrc)
+
 
 qt_add_executable(Facegate
     main.cpp
@@ -54,4 +54,3 @@ target_link_libraries(Facegate
         CLFML::face_mesh
 )
 
-target_sources(Facegate PRIVATE ${Facegate_resources})

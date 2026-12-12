@@ -4,42 +4,124 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
-
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QPainter>
 #include <QPen>
 #include <QElapsedTimer>
-
+#include <QTimer>
 #include <QPixmap>
 #include <QPalette>
 #include <QResizeEvent>
-
-
+#include <QLabel>
+#include <QDialog>
+#include <QVBoxLayout>
+#include <QLabel>
+#include <QUuid>
+#include <QWidget>
 static QElapsedTimer recognitionTimer;
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent),
     ui(new Ui::MainWindow)
 {
-    qRegisterMetaType<QImage>("QImage");   // ⭐ FALTAVA ESTA LINHA
+    qRegisterMetaType<QImage>("QImage");
     qRegisterMetaType<cv::Mat>("cv::Mat");
     qRegisterMetaType<
         std::array<cv::Point3f,
                    CLFML::FaceMesh::NUM_OF_FACE_MESH_POINTS>
         >("FaceMeshPoints");
     ui->setupUi(this);
+    this->setStyleSheet(
+        "QMainWindow {"
+        "background-image: url(:/images/background.png);"
+        "background-position: center;"
+        "background-repeat: no-repeat;"
+        "}"
+        );
+
+    // 🔹 BOTÃO CRIAR
+    ui->btnCapturar->setStyleSheet(
+        "QPushButton {"
+        "border: none;"
+        "border-radius: 10px;"
+        "color: transparent;"
+        "border-image: url(:/images/btn_Capturar.png) 0 0 0 0 stretch stretch;"
+        "}"
+        );
 
 
-    // força primeira renderização das imagens
+    ui->btnFormVoltar->setStyleSheet(
+        "QPushButton {"
+        "border: none;"
+        "border-radius: 10px;"
+        "color: transparent;"
+        "border-image: url(:/images/voltar.png) 0 0 0 0 stretch stretch;"
+        "}"
+        );
+    ui->btnVoltar->setStyleSheet(
+        "QPushButton {"
+        "border: none;"
+        "border-radius: 10px;"
+        "color: transparent;"
+        "border-image: url(:/images/voltar.png) 0 0 0 0 stretch stretch;"
+        "}"
+        );
+
+
+    ui->btnFormContinuar->setStyleSheet(
+        "QPushButton {"
+        "border: none;"
+        "border-radius: 10px;"
+        "color: transparent;"
+        "border-image: url(:/images/continuar.png) 0 0 0 0 stretch stretch;"
+        "}"
+        );
+    ui->deDataNasc->setDisplayFormat("dd/MM/yyyy");
+    ui->deDataNasc->setButtonSymbols(QAbstractSpinBox::NoButtons);
+
+    QString lineStyle =
+        "QLineEdit {"
+        "background-color: rgba(255,255,255,0.3);"
+        "border: 1px solid rgba(255,255,255,0.7);"
+        "border-radius: 8px;"
+
+        "color: white;"
+        "}";
+    ui->label->setStyleSheet(
+        "QLabel {"
+        "color: white;"
+        "font-size: 10px;"
+        "font-weight: bold;"
+        "}"
+        );
+    QString dateStyle =
+        "QDateEdit {"
+        "background-color: rgba(255,255,255,0.3);"
+        "border: 1px solid rgba(255,255,255,0.7);"
+        "border-radius: 8px;"
+
+        "color: white;"
+        "}"
+
+        "QDateEdit::section {"
+        "color: white;"
+        "}";
+
+    ui->leNome->setStyleSheet(lineStyle);
+    ui->leApelido->setStyleSheet(lineStyle);
+    ui->deDataNasc->setStyleSheet(dateStyle);
 
 
 
-    QPixmap bg(":/images/background.png");
-    bg = bg.scaled(this->size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-
-    QPalette palette;
-    palette.setBrush(QPalette::Window, bg);
-    this->setPalette(palette);
-    this->setAutoFillBackground(true);
+    ui->btnCriarColab->setStyleSheet(
+        "QPushButton {"
+        "border: none;"
+        "border-radius: 10px;"
+        "color: transparent;"
+        "border-image: url(:/images/btn_Criar.png) 0 0 0 0 stretch stretch;"
+        "}"
+        );
 
 
     ui->stackedWidget->setCurrentWidget(ui->pageInicio);
@@ -61,8 +143,15 @@ MainWindow::MainWindow(QWidget *parent)
         qDebug() << "Erro ao carregar base de dados";
     }
 
-    apiService = new ApiService(this);
+    apiService = new ApiService(&databaseManager, this);
+    QTimer *timer = new QTimer(this);
 
+    connect(timer, &QTimer::timeout, [=]() {
+        apiService->fetchColaboradores();
+        apiService->processQueue();
+    });
+
+    timer->start(10000);
 
 }
 
@@ -71,22 +160,6 @@ MainWindow::~MainWindow()
     stopCameraPipeline();
    delete attendanceService;
     delete ui;
-}
-
-void MainWindow::resizeEvent(QResizeEvent *event)
-{
-    // 🔵 BACKGROUND
-    QPixmap bg(":/images/background.png");
-    bg = bg.scaled(this->size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-
-    QPalette palette;
-    palette.setBrush(QPalette::Window, bg);
-    this->setPalette(palette);
-
-    // 🟢 BOTÃO CAPTURAR
-
-
-    QMainWindow::resizeEvent(event);
 }
 
 
@@ -279,15 +352,47 @@ void MainWindow::onEmbeddingReady(const std::vector<float> &embedding)
         QString newType = (lastType == "ENTRADA") ? "SAIDA" : "ENTRADA";
 
         attendanceService->insertRegister(colaboradorId, newType);
-        apiService->sendRegisto(colaboradorId, newType);
 
         lastRegisterTime[colaboradorId] = now;
 
         qDebug() << "✔ Registo:" << newType
                  << "para colaborador" << colaboradorId;
 
-        ui->statusbar->showMessage(
-            QString("✔ %1 registada").arg(newType), 3000);
+        // 🔥 TEXTO DINÂMICO
+        QString mensagem = (newType == "ENTRADA")
+                               ? "Entrada registada"
+                               : "Saída registada";
+
+        // 🔥 CRIAR OVERLAY
+        QWidget *overlay = new QWidget(this);
+        overlay->setGeometry(this->rect());
+        overlay->setStyleSheet("background-color: rgba(0,0,0,180);");
+
+        QVBoxLayout *layout = new QVBoxLayout(overlay);
+        layout->setAlignment(Qt::AlignCenter);
+
+        // ✔ grande
+        QLabel *icon = new QLabel("✔");
+        icon->setAlignment(Qt::AlignCenter);
+        icon->setStyleSheet("color: #22c55e; font-size: 80px; font-weight: bold;");
+
+        // texto
+        QLabel *text = new QLabel(mensagem);
+        text->setAlignment(Qt::AlignCenter);
+        text->setStyleSheet("color: white; font-size: 18px;");
+
+        // adicionar
+        layout->addWidget(icon);
+        layout->addWidget(text);
+
+        overlay->setLayout(layout);
+        overlay->show();
+        overlay->raise();
+
+        // 🔥 remover automaticamente
+        QTimer::singleShot(2000, this, [=]() {
+            overlay->deleteLater();
+        });
     } else {
         qDebug() << "❌ Desconhecido";
     }
@@ -412,9 +517,9 @@ void MainWindow::finalizeColaborador()
 {
     qDebug() << "Extração concluída";
 
-    // =================================
-    // 1️⃣ MÉDIA DO EMBEDDING (continua aqui)
-    // =================================
+    // ============================
+    // 1️⃣ MÉDIA EMBEDDING
+    // ============================
     std::vector<float> mean(128, 0.f);
 
     for (const auto &e : collectedEmbeddings)
@@ -424,59 +529,120 @@ void MainWindow::finalizeColaborador()
     for (float &v : mean)
         v /= collectedEmbeddings.size();
 
-    // normalização L2
     float norm = 0.f;
     for (float v : mean) norm += v*v;
     norm = std::sqrt(norm);
     for (float &v : mean) v /= norm;
 
-    // =================================
-    // 2️⃣ AGORA A DB FICA NO SERVICE 💥
-    // =================================
+    QString uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+
+    qDebug() << "UUID GERADO:" << uuid;
+
+    // ============================
+    // 2️⃣ GUARDAR LOCAL (SQLite)
+    // ============================
     int id = attendanceService->createColaboradorWithEmbedding(
         ui->leNome->text(),
         ui->leApelido->text(),
         ui->deDataNasc->date().toString("yyyy-MM-dd"),
-        mean
+        mean,
+        uuid
         );
-
 
     if (id == -1)
     {
         qDebug() << "Erro ao guardar colaborador";
         return;
     }
-    apiService->sendColaborador(
-        ui->leNome->text(),
-        ui->leApelido->text(),
-        ui->deDataNasc->date().toString("yyyy-MM-dd"),
-        mean
+
+    // ============================
+    // 3️⃣ 🔥 GUARDAR NA SYNC_QUEUE
+    // ============================
+    QJsonObject payload;
+    payload["nome"] = ui->leNome->text();
+    payload["apelido"] = ui->leApelido->text();
+    payload["data_nascimento"] = ui->deDataNasc->date().toString("yyyy-MM-dd");
+    payload["uuid"] = uuid;
+
+    databaseManager.insertSyncQueue(
+        "colaborador",
+        QJsonDocument(payload).toJson()
         );
 
-    // recarregar embeddings na memória
+    qDebug() << "📦 Guardado na queue para sync";
+
+    // ============================
+    // 4️⃣ RECARREGAR DB MEMÓRIA
+    // ============================
     QDir dir(QCoreApplication::applicationDirPath());
     dir.cdUp(); dir.cdUp(); dir.cd("data");
     faceDatabase.load(dir.filePath("colaboradores.db").toStdString());
 
     qDebug() << "✔ Colaborador criado com sucesso";
 
-    // =================================
-    // 3️⃣ LIMPAR UI (fica no MainWindow)
-    // =================================
+    // ============================
+    // 5️⃣ LIMPAR UI
+    // ============================
     appMode = AppMode::Idle;
     extractingFace = false;
     collectedEmbeddings.clear();
 
-    ui->stackedWidget->setCurrentWidget(ui->pageInicio);
-    ui->stackedWidget_2->setCurrentWidget(ui->pageForm);
+    ui->lblContagem->setText("⏳ A processar...");
+
+    // parar captura
+    // ============================
+    // 5️⃣ OVERLAY DE SUCESSO (DENTRO DA WINDOW)
+    // ============================
+
+    // parar câmera
     stopCameraPipeline();
 
-    ui->leNome->clear();
-    ui->leApelido->clear();
-    ui->deDataNasc->setDate(QDate::currentDate());
-    ui->lblContagem->setText("Rosto registado com sucesso ✔");
-}
+    // 🔥 criar overlay
+    QWidget *overlay = new QWidget(this);
+    overlay->setGeometry(this->rect());
+    overlay->setStyleSheet("background-color: rgba(0,0,0,180);");
 
+    // layout centrado
+    QVBoxLayout *layout = new QVBoxLayout(overlay);
+    layout->setAlignment(Qt::AlignCenter);
+
+    // ✔ grande
+    QLabel *icon = new QLabel("✔");
+    icon->setAlignment(Qt::AlignCenter);
+    icon->setStyleSheet("color: #22c55e; font-size: 80px; font-weight: bold;");
+
+    // texto
+    QLabel *text = new QLabel("Registado com sucesso");
+    text->setAlignment(Qt::AlignCenter);
+    text->setStyleSheet("color: white; font-size: 18px;");
+
+    // adicionar ao layout
+    layout->addWidget(icon);
+    layout->addWidget(text);
+
+    overlay->setLayout(layout);
+    overlay->show();
+    overlay->raise();
+
+    // 🔥 fechar automaticamente + reset UI
+    QTimer::singleShot(2000, this, [=]() {
+
+        overlay->deleteLater();
+
+        appMode = AppMode::Idle;
+        extractingFace = false;
+        collectedEmbeddings.clear();
+
+        ui->stackedWidget->setCurrentWidget(ui->pageInicio);
+        ui->stackedWidget_2->setCurrentWidget(ui->pageForm);
+
+        ui->leNome->clear();
+        ui->leApelido->clear();
+        ui->deDataNasc->setDate(QDate::currentDate());
+    });
+
+
+}
 
 void MainWindow::onFaceDetected(const QImage &faceROI)
 {

@@ -1,7 +1,10 @@
 #include "attendanceservice.h"
 #include <sqlite3.h>
 #include <QDebug>
-
+#include <QUuid>
+#include <QString>
+#include <QJsonObject>
+#include <QJsonDocument>
 AttendanceService::AttendanceService(DatabaseManager *db)
 {
     database = db;
@@ -9,26 +12,28 @@ AttendanceService::AttendanceService(DatabaseManager *db)
 
 
 
-
-
-
-
 int AttendanceService::createColaborador(const QString &nome,
                                          const QString &apelido,
-                                         const QString &dataNasc)
+                                         const QString &dataNasc,
+                                         QString &uuidOut)
 {
     sqlite3 *db = database->getDB();
 
+    // 🔥 gerar UUID
+    QString uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    uuidOut = uuid;
+
     const char *sql =
-        "INSERT INTO colaboradores (nome, apelido, data_nascimento) "
-        "VALUES (?, ?, ?)";
+        "INSERT INTO colaboradores (uuid, nome, apelido, data_nascimento) "
+        "VALUES (?, ?, ?, ?)";
 
     sqlite3_stmt *stmt = nullptr;
     sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr);
 
-    sqlite3_bind_text(stmt, 1, nome.toStdString().c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 2, apelido.toStdString().c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 3, dataNasc.toStdString().c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 1, uuid.toStdString().c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, nome.toStdString().c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, apelido.toStdString().c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, dataNasc.toStdString().c_str(), -1, SQLITE_TRANSIENT);
 
     int rc = sqlite3_step(stmt);
 
@@ -43,10 +48,6 @@ int AttendanceService::createColaborador(const QString &nome,
     sqlite3_finalize(stmt);
     return (int)sqlite3_last_insert_rowid(db);
 }
-
-
-
-
 
 
 
@@ -83,38 +84,60 @@ bool AttendanceService::saveEmbedding(int colaboradorId,
 
 
 
-
-
-
-
 void AttendanceService::insertRegister(int colaboradorId, const QString &tipo)
 {
-    sqlite3 *db = database->getDB();
+    sqlite3 *db = database->getDB(); // 🔥 FALTAVA ISTO
+
+    // 🔥 UUID do registo
+    QString registo_uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+
+    // 🔥 UUID do colaborador
+    QString colaborador_uuid = getUUID(colaboradorId);
 
     const char *sql =
-        "INSERT INTO entradas_saidas (colaborador_id, tipo, data_hora) "
-        "VALUES (?, ?, datetime('now'))";
+        "INSERT INTO entradas_saidas (uuid, colaborador_id, colaborador_uuid, tipo, data_hora) "
+        "VALUES (?, ?, ?, ?, datetime('now'))";
 
     sqlite3_stmt *stmt = nullptr;
     sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr);
 
-    sqlite3_bind_int(stmt, 1, colaboradorId);
-    sqlite3_bind_text(stmt, 2, tipo.toStdString().c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 1, registo_uuid.toStdString().c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 2, colaboradorId);
+    sqlite3_bind_text(stmt, 3, colaborador_uuid.toStdString().c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, tipo.toStdString().c_str(), -1, SQLITE_TRANSIENT);
 
-    sqlite3_step(stmt);
+    int rc = sqlite3_step(stmt);
+
+    if (rc != SQLITE_DONE)
+    {
+        qDebug() << "❌ Erro ao inserir registo:" << sqlite3_errmsg(db);
+    }
+
     sqlite3_finalize(stmt);
+
+    // 🔥 guardar na queue para sync
+    QJsonObject payload;
+    payload["uuid"] = registo_uuid;
+    payload["tipo"] = tipo;
+    payload["colaborador_uuid"] = colaborador_uuid;
+
+    database->insertSyncQueue("registo", QJsonDocument(payload).toJson());
 }
+
 int AttendanceService::createColaboradorWithEmbedding(
     const QString &nome,
     const QString &apelido,
     const QString &dataNasc,
-    const std::vector<float> &embedding)
+    const std::vector<float> &embedding,
+    QString &uuidOut)
 {
     sqlite3 *db = database->getDB();
 
     sqlite3_exec(db, "BEGIN TRANSACTION;", nullptr, nullptr, nullptr);
 
-    int id = createColaborador(nome, apelido, dataNasc);
+    QString uuid;
+
+    int id = createColaborador(nome, apelido, dataNasc, uuid);
 
     if (id == -1)
     {
@@ -130,10 +153,13 @@ int AttendanceService::createColaboradorWithEmbedding(
 
     sqlite3_exec(db, "COMMIT;", nullptr, nullptr, nullptr);
 
+    uuidOut = uuid; // 🔥 devolver UUID
+
     qDebug() << "✔ Colaborador criado com ID:" << id;
+    qDebug() << "UUID:" << uuid;
+
     return id;
 }
-
 
 
 
@@ -157,4 +183,23 @@ QString AttendanceService::getLastRegisterType(int colaboradorId)
 
     sqlite3_finalize(stmt);
     return tipo;
+}
+QString AttendanceService::getUUID(int colaboradorId)
+{
+    sqlite3 *db = database->getDB();
+
+    const char *sql =
+        "SELECT uuid FROM colaboradores WHERE id = ?";
+
+    sqlite3_stmt *stmt = nullptr;
+    sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr);
+    sqlite3_bind_int(stmt, 1, colaboradorId);
+
+    QString uuid;
+
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        uuid = QString(reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0)));
+
+    sqlite3_finalize(stmt);
+    return uuid;
 }
